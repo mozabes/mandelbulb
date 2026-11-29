@@ -12,9 +12,9 @@
   "dependencies": {
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "ygg-animation": "file:../../ygg-animation",
-    "ygg-engine": "file:../../ygg-engine",
-    "@mozabes/ygg-ui": "file:../../ygg-ui"
+    "ygg-animation": "file:../ygg-animation",
+    "ygg-engine": "file:../ygg-engine",
+    "@mozabes/ygg-ui": "file:../ygg-ui"
   },
   "devDependencies": {
     "@types/react": "^19.2.16",

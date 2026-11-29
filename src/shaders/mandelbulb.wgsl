@@ -1,310 +1,311 @@
+// Progressive path-traced-ish raymarcher in the Mandelbulber / MB3D style.
+// Each frame traces ONE jittered sample per pixel (sub-pixel AA, thin-lens DOF,
+// area-light soft shadow, cosine-sampled sky occlusion) and folds it into a
+// running average held in an rgba32float accumulation texture. present.wgsl
+// tone-maps that average to the screen.
+
 struct Uniforms {
-  resolution:      vec2f,   //   0
-  time:            f32,     //   8
-  _pad0:           f32,     //  12
-  camPos:          vec3f,   //  16
-  _pad1:           f32,     //  28
-  camTarget:       vec3f,   //  32
-  _pad2:           f32,     //  44
-  power:           f32,     //  48
-  maxIter:         f32,     //  52
-  bailout:         f32,     //  56
-  _pad3:           f32,     //  60
-  paletteOffset:   f32,     //  64
-  colorScale:      f32,     //  68
-  marchSteps:      f32,     //  72
-  aoSamples:       f32,     //  76
-  aoRadius:        f32,     //  80
-  shadowSoftness:  f32,     //  84
-  ambientStrength: f32,     //  88
-  _pad4:           f32,     //  92
-  lightDir:        vec3f,   //  96
-  _pad5:           f32,     // 108
-  roughness:       f32,     // 112
-  fillStrength:    f32,     // 116
-  _pad6:           f32,     // 120
-  _pad7:           f32,     // 124
-};                          // 128 bytes
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-
-// ─── Vertex ────────────────────────────────────────────────
-
-struct VsOut {
-  @builtin(position) pos: vec4f,
-  @location(0)       uv:  vec2f,
+  resolution:     vec2f,  frame:      f32,   time:        f32,
+  camPos:         vec3f,  fovScale:   f32,   // tan(fov / 2)
+  camRight:       vec3f,  aperture:   f32,
+  camUp:          vec3f,  focusDist:  f32,
+  camFwd:         vec3f,  detail:     f32,   // hit threshold, in pixels
+  lightDir:       vec3f,  lightSize:  f32,   // angular radius, radians
+  juliaC:         vec3f,  julia:      f32,
+  formula:        f32,    power:      f32,   maxIter:     f32,  bailout:   f32,
+  boxScale:       f32,    boxMinR2:   f32,   boxFixedR2:  f32,  boxFold:   f32,
+  marchSteps:     f32,    boundR:     f32,   palette:     f32,  paletteOffset: f32,
+  colorScale:     f32,    lightPower: f32,   ambient:     f32,  aoStrength: f32,
+  specular:       f32,    roughness:  f32,   fog:         f32,  glow:      f32,
+  stepFactor:     f32,    _p0:        f32,   _p1:         f32,  _p2:       f32,
 };
 
-@vertex fn vs(@builtin(vertex_index) id: u32) -> VsOut {
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var prevAccum: texture_2d<f32>;
+
+// ─── Full-screen triangle ──────────────────────────────────
+
+@vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f {
   let x = f32(i32(id & 1u)) * 4.0 - 1.0;
   let y = f32(i32(id >> 1u)) * 4.0 - 1.0;
-  return VsOut(vec4f(x, y, 0.0, 1.0), vec2f(x, -y) * 0.5 + 0.5);
+  return vec4f(x, y, 0.0, 1.0);
 }
 
-// ─── Orbit data ────────────────────────────────────────────
+// ─── RNG (PCG) ─────────────────────────────────────────────
 
-struct Orbit {
-  smooth_t: f32,   // normalised smooth iteration count (0..1)
-  trap_a:   f32,   // min distance to origin (point trap)
-  trap_b:   f32,   // min |y| — distance to XZ plane
-  trap_c:   f32,   // min of |x|,|z| — distance to major vertical axes
+var<private> rngState: u32;
+
+fn pcg(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn rand() -> f32 {
+  rngState = pcg(rngState);
+  return f32(rngState) / 4294967295.0;
+}
+fn rand2() -> vec2f { return vec2f(rand(), rand()); }
+
+fn concentric(r: vec2f) -> vec2f {   // uniform unit disk
+  let a = 6.2831853 * r.x;
+  return sqrt(r.y) * vec2f(cos(a), sin(a));
 }
 
-// ─── Mandelbulb ────────────────────────────────────────────
-
-const ITER_CAP: i32 = 256;
-
-fn bulbZ(z: vec3f, r: f32) -> vec3f {
-  let theta = acos(clamp(z.z / r, -1.0, 1.0)) * u.power;
-  let phi   = atan2(z.y, z.x) * u.power;
-  let zr    = pow(r, u.power);
-  return zr * vec3f(sin(theta) * cos(phi),
-                    sin(theta) * sin(phi),
-                    cos(theta));
+fn basis(n: vec3f) -> mat3x3f {
+  let s  = select(-1.0, 1.0, n.z >= 0.0);
+  let a  = -1.0 / (s + n.z);
+  let b  = n.x * n.y * a;
+  let t  = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  let bt = vec3f(b, s + n.y * n.y * a, -n.y);
+  return mat3x3f(t, bt, n);
 }
 
-// Distance estimator — lean, called every march step.
-fn de(pos: vec3f, iters: i32) -> f32 {
-  var z  = pos;
-  var dr = 1.0;
-  var r  = 0.0;
+fn cosineHemisphere(n: vec3f) -> vec3f {
+  let d = concentric(rand2());
+  return basis(n) * vec3f(d, sqrt(max(0.0, 1.0 - dot(d, d))));
+}
+
+fn coneSample(axis: vec3f, angle: f32) -> vec3f {
+  if (angle <= 0.0) { return axis; }
+  let r   = rand2();
+  let cmax = cos(angle);
+  let c   = 1.0 - r.x * (1.0 - cmax);
+  let s   = sqrt(max(0.0, 1.0 - c * c));
+  let phi = 6.2831853 * r.y;
+  return basis(axis) * vec3f(cos(phi) * s, sin(phi) * s, c);
+}
+
+// ─── Distance estimators ───────────────────────────────────
+// Both return vec2f(distance, orbitTrap). Mirror any change in src/de.ts.
+
+fn deBulb(p: vec3f, iters: i32) -> vec2f {
+  var z    = p;
+  var dr   = 1.0;
+  var r    = length(z);
+  var trap = 1e9;
+  let c    = select(p, u.juliaC, u.julia > 0.5);
+  let n    = u.power;
   for (var i = 0; i < iters; i++) {
-    r = length(z);
     if (r > u.bailout) { break; }
-    let zr = pow(r, u.power);
-    dr = zr * u.power * dr + 1.0;
-    z  = bulbZ(z, r) + pos;
+    let theta = acos(clamp(z.z / r, -1.0, 1.0)) * n;
+    let phi   = atan2(z.y, z.x) * n;
+    let rn1   = pow(r, n - 1.0);
+    dr = rn1 * n * dr + 1.0;
+    z  = rn1 * r * vec3f(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta)) + c;
+    r  = length(z);
+    trap = min(trap, r);
   }
-  return 0.5 * log(max(r, 1.0)) * r / dr;
+  return vec2f(0.5 * log(max(r, 1.0)) * r / dr, trap);
 }
 
-fn deFull(pos: vec3f) -> f32 { return de(pos, min(i32(u.maxIter), ITER_CAP)); }
-fn deFast(pos: vec3f) -> f32 { return de(pos, min(i32(u.maxIter) / 4 + 8, 32)); }
-
-// Orbit — called once per hit pixel; computes smooth_t AND all trap values
-// in a single iteration pass, replacing the separate smoothIter() call.
-fn calcOrbit(pos: vec3f) -> Orbit {
-  var z      = pos;
-  var r      = 0.0;
-  var trap_a = 1e6;
-  var trap_b = 1e6;
-  var trap_c = 1e6;
-  let iters  = min(i32(u.maxIter), ITER_CAP);
-
+fn deBox(p: vec3f, iters: i32) -> vec2f {
+  var z    = p;
+  var dr   = 1.0;
+  var trap = 1e9;
+  let c    = select(p, u.juliaC, u.julia > 0.5);
+  let s    = u.boxScale;
   for (var i = 0; i < iters; i++) {
-    r = length(z);
-
-    // Sample traps before power transform — picks up interesting pre-escape structure.
-    trap_a = min(trap_a, r);
-    trap_b = min(trap_b, abs(z.y));
-    trap_c = min(trap_c, min(abs(z.x), abs(z.z)));
-
-    if (r > u.bailout) {
-      let s = (f32(i) + 1.0 - log2(log2(r) / log2(u.bailout))) / f32(iters);
-      return Orbit(s, trap_a, trap_b, trap_c);
+    z = clamp(z, vec3f(-u.boxFold), vec3f(u.boxFold)) * 2.0 - z;
+    let r2 = dot(z, z);
+    if (r2 < u.boxMinR2) {
+      let k = u.boxFixedR2 / u.boxMinR2; z *= k; dr *= k;
+    } else if (r2 < u.boxFixedR2) {
+      let k = u.boxFixedR2 / r2;         z *= k; dr *= k;
     }
-
-    z = bulbZ(z, r) + pos;
+    z  = z * s + c;
+    dr = dr * abs(s) + 1.0;
+    trap = min(trap, r2);
+    if (dot(z, z) > 4096.0) { break; }
   }
-
-  return Orbit(1.0, trap_a, trap_b, trap_c);
+  return vec2f(length(z) / abs(dr), sqrt(trap));
 }
 
-// Tetrahedron normal — epsilon must be well below SURF_DIST.
-fn calcNormal(p: vec3f) -> vec3f {
-  let e = vec2f(0.00003, -0.00003);
+fn deIter(p: vec3f, iters: i32) -> vec2f {
+  if (u.formula > 0.5) { return deBox(p, iters); }
+  return deBulb(p, iters);
+}
+fn de(p: vec3f) -> f32       { return deIter(p, i32(u.maxIter)).x; }
+fn deTrap(p: vec3f) -> f32   { return deIter(p, i32(u.maxIter)).y; }
+// Cheaper DE for secondary rays: same shape at the scales they care about.
+fn deLo(p: vec3f) -> f32     { return deIter(p, min(i32(u.maxIter), 12)).x; }
+
+// ─── Marching ──────────────────────────────────────────────
+
+struct Hit { t: f32, hit: bool, steps: f32 };
+
+fn intersectBound(ro: vec3f, rd: vec3f) -> vec2f {   // ray vs bounding sphere
+  let b = dot(ro, rd);
+  let c = dot(ro, ro) - u.boundR * u.boundR;
+  let h = b * b - c;
+  if (h < 0.0) { return vec2f(-1.0); }
+  let s = sqrt(h);
+  return vec2f(-b - s, -b + s);
+}
+
+fn march(ro: vec3f, rd: vec3f, pixelAngle: f32) -> Hit {
+  let span = intersectBound(ro, rd);
+  if (span.y < 0.0) { return Hit(0.0, false, 0.0); }
+  var t = max(span.x, 0.0);
+  let steps = i32(u.marchSteps);
+  for (var i = 0; i < steps; i++) {
+    let d   = de(ro + rd * t);
+    let eps = max(t * pixelAngle * u.detail, 1e-6);
+    if (d < eps) { return Hit(t, true, f32(i)); }
+    t += d * u.stepFactor;
+    if (t > span.y) { return Hit(t, false, f32(i)); }
+  }
+  return Hit(t, false, f32(steps));
+}
+
+// Binary visibility along a direction (shadow / sky occlusion rays).
+fn occluded(ro: vec3f, rd: vec3f, eps: f32, maxT: f32) -> bool {
+  var t = eps * 4.0;
+  for (var i = 0; i < 96; i++) {
+    let d = deLo(ro + rd * t);
+    if (d < eps) { return true; }
+    t += d;
+    if (t > maxT) { return false; }
+  }
+  return false;
+}
+
+fn calcNormal(p: vec3f, eps: f32) -> vec3f {
+  let h = max(eps * 0.5, 1e-6);
+  let k = vec2f(1.0, -1.0);
   return normalize(
-    e.xyy * deFull(p + e.xyy) +
-    e.yyx * deFull(p + e.yyx) +
-    e.yxy * deFull(p + e.yxy) +
-    e.xxx * deFull(p + e.xxx)
-  );
+    k.xyy * de(p + k.xyy * h) +
+    k.yyx * de(p + k.yyx * h) +
+    k.yxy * de(p + k.yxy * h) +
+    k.xxx * de(p + k.xxx * h));
 }
 
-// ─── AO ────────────────────────────────────────────────────
-
-fn fibHemisphere(i: u32, total: u32) -> vec3f {
-  let t   = (f32(i) + 0.5) / f32(total);
-  let inc = acos(1.0 - t);
-  let az  = 2.39996323 * f32(i);
-  return vec3f(sin(inc) * cos(az), sin(inc) * sin(az), cos(inc));
-}
-
-fn tangentFrame(n: vec3f) -> mat3x3f {
-  let up = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) < 0.9);
-  let t  = normalize(cross(up, n));
-  return mat3x3f(t, cross(n, t), n);
-}
-
-fn calcAO(p: vec3f, n: vec3f) -> f32 {
-  let tf      = tangentFrame(n);
-  let samples = min(u32(u.aoSamples), 64u);
-  var ao      = 0.0;
-  for (var i = 0u; i < samples; i++) {
-    let dir  = tf * fibHemisphere(i, samples);
-    let dist = u.aoRadius * (f32(i) + 1.0) / f32(samples);
-    ao += clamp(deFast(p + dir * dist) / dist, 0.0, 1.0);
+// Classic 5-tap AO along the normal: smooth, used while the camera moves.
+fn fastAO(p: vec3f, n: vec3f, eps: f32) -> f32 {
+  var occ = 0.0;
+  var w   = 1.0;
+  let base = max(eps * 8.0, 0.002);
+  for (var i = 1; i <= 5; i++) {
+    let h = base * f32(i * i);
+    occ += w * (h - deLo(p + n * h)) / h;
+    w *= 0.6;
   }
-  return ao / f32(samples);
+  return clamp(1.0 - occ * 0.45, 0.0, 1.0);
 }
 
-// ─── Lighting ──────────────────────────────────────────────
+// ─── Colour ────────────────────────────────────────────────
 
-fn softShadow(ro: vec3f, rd: vec3f) -> f32 {
-  var res = 1.0;
-  var t   = 0.003;
-  for (var i = 0; i < 48; i++) {
-    let h = deFast(ro + rd * t);
-    if (h < 0.00001) { return 0.0; }
-    res = min(res, u.shadowSoftness * h / t);
-    t  += h;
-    if (t > 3.0 || res < 0.005) { break; }
-  }
-  return clamp(res, 0.0, 1.0);
+fn cosPalette(t: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
+  return a + b * cos(6.2831853 * (c * t + d));
 }
-
-// GGX specular.
-fn ggx(n: vec3f, v: vec3f, l: vec3f, roughness: f32) -> f32 {
-  let h    = normalize(v + l);
-  let ndh  = max(dot(n, h), 0.0);
-  let ndv  = max(dot(n, v), 0.001);
-  let ndl  = max(dot(n, l), 0.001);
-  let a    = roughness * roughness;
-  let a2   = a * a;
-  let denom = ndh * ndh * (a2 - 1.0) + 1.0;
-  let D    = a2 / (3.14159265 * denom * denom);
-  let k    = a * 0.5;
-  let G    = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
-  return clamp(D * G / (4.0 * ndv * ndl), 0.0, 10.0);
-}
-
-// ─── Color ─────────────────────────────────────────────────
 
 fn palette(t: f32) -> vec3f {
-  let a = vec3f(0.5, 0.5, 0.5);
-  let b = vec3f(0.5, 0.5, 0.5);
-  let c = vec3f(1.0, 1.0, 1.0);
-  let d = vec3f(0.00, 0.33, 0.67);
-  return a + b * cos(6.28318 * (c * t + d));
+  let p = i32(u.palette);
+  switch p {
+    case 1:  { return cosPalette(t, vec3f(0.5),               vec3f(0.5),               vec3f(1.0),           vec3f(0.00, 0.33, 0.67)); } // Spectrum
+    case 2:  { return cosPalette(t, vec3f(0.55, 0.62, 0.70),  vec3f(0.35, 0.30, 0.28),  vec3f(1.0),           vec3f(0.55, 0.60, 0.65)); } // Ice
+    case 3:  { return cosPalette(t, vec3f(0.50, 0.28, 0.16),  vec3f(0.50, 0.30, 0.18),  vec3f(1.0, 1.0, 0.5), vec3f(0.00, 0.12, 0.22)); } // Ember
+    case 4:  { return cosPalette(t, vec3f(0.38, 0.50, 0.44),  vec3f(0.30, 0.32, 0.26),  vec3f(1.0),           vec3f(0.30, 0.20, 0.10)); } // Verdigris
+    case 5:  { return cosPalette(t, vec3f(0.62),              vec3f(0.30),              vec3f(1.0),           vec3f(0.0));              } // Bone
+    default: { return cosPalette(t, vec3f(0.55, 0.42, 0.30),  vec3f(0.40, 0.30, 0.20),  vec3f(1.0),           vec3f(0.00, 0.10, 0.20)); } // Bronze
+  }
 }
 
-// Orbit-trap coloring: each trap drives a different palette offset,
-// weighted by proximity. Produces the spatially-rich multi-hue look
-// characteristic of high-quality Mandelbulb renders.
-fn orbitColor(orbit: Orbit) -> vec3f {
-  let base  = u.paletteOffset + u.time * 0.015;
-
-  // Three palette samples at different offsets, each driven by a trap value.
-  let col_t = palette(orbit.smooth_t * u.colorScale + base);
-  let col_a = palette(orbit.trap_a   * 1.5           + base + 0.33);
-  let col_b = palette(orbit.trap_b   * 2.5           + base + 0.67);
-
-  // Weight by closeness to the trap — nearer = more influence.
-  let w_t = 1.0;
-  let w_a = exp(-orbit.trap_a * 2.5);
-  let w_b = exp(-orbit.trap_b * 4.0);
-  let sum = w_t + w_a + w_b;
-
-  return (col_t * w_t + col_a * w_a + col_b * w_b) / sum;
+fn skyColor(d: vec3f) -> vec3f {
+  let h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+  return mix(vec3f(0.10, 0.09, 0.12), vec3f(0.45, 0.55, 0.75), h);
 }
 
-// ─── Tone mapping ──────────────────────────────────────────
-
-fn aces(x: vec3f) -> vec3f {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
-               vec3f(0.0), vec3f(1.0));
+fn background(rd: vec3f) -> vec3f {
+  let h = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+  return mix(vec3f(0.006, 0.005, 0.012), vec3f(0.03, 0.035, 0.06), h);
 }
 
-// ─── Constants ─────────────────────────────────────────────
+fn fresnelSchlick(c: f32, f0: f32) -> f32 { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
 
-const BG:         vec3f = vec3f(0.02, 0.012, 0.059);
-const MAX_DIST:   f32   = 12.0;
-const SURF_DIST:  f32   = 0.00005;
-const STEP_OMEGA: f32   = 0.8;
-const MIN_STEP:   f32   = 0.000001;
+fn ggxSpec(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {
+  let h   = normalize(v + l);
+  let ndh = max(dot(n, h), 0.0);
+  let ndv = max(dot(n, v), 1e-3);
+  let ndl = max(dot(n, l), 1e-3);
+  let a   = max(rough * rough, 0.002);
+  let a2  = a * a;
+  let dd  = ndh * ndh * (a2 - 1.0) + 1.0;
+  let D   = a2 / (3.14159265 * dd * dd);
+  let k   = a * 0.5;
+  let G   = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+  let F   = fresnelSchlick(max(dot(h, v), 0.0), 0.04);
+  return D * G * F / (4.0 * ndv * ndl);
+}
 
-// ─── Fragment ──────────────────────────────────────────────
+// ─── One sample ────────────────────────────────────────────
 
-@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
+fn shade(px: vec2f) -> vec3f {
+  let accumulating = u.frame > 0.5;
+  let pixelAngle   = 2.0 * u.fovScale / u.resolution.y;
+
+  // Sub-pixel jitter (none on the first frame so a moving camera stays stable).
+  let jitter = select(vec2f(0.5), rand2(), accumulating);
+  let ndc    = ((px - 0.5 + jitter) / u.resolution) * 2.0 - 1.0;
   let aspect = u.resolution.x / u.resolution.y;
-  let screen  = vec2f(
-    (uv.x - 0.5) * 2.0 * aspect,
-    -(uv.y - 0.5) * 2.0,
-  );
+  var rd = normalize(u.camFwd
+                   + u.camRight * ndc.x * aspect * u.fovScale
+                   - u.camUp    * ndc.y * u.fovScale);
+  var ro = u.camPos;
 
-  let fwd   = normalize(u.camTarget - u.camPos);
-  let right = normalize(cross(fwd, vec3f(0.0, 1.0, 0.0)));
-  let up    = cross(right, fwd);
-
-  let ro = u.camPos;
-  let rd = normalize(fwd + right * screen.x * 0.6 + up * screen.y * 0.6);
-
-  // Bounding sphere early-out.
-  let oc   = -ro;
-  let tca  = dot(oc, rd);
-  let d2   = dot(oc, oc) - tca * tca;
-  let BSPH = 1.4;
-  if (d2 > BSPH * BSPH) { return vec4f(BG, 1.0); }
-
-  var t    = max(tca - sqrt(max(BSPH * BSPH - d2, 0.0)) - 0.01, 0.0);
-  var hit  = false;
-  let steps = min(i32(u.marchSteps), 512);
-  for (var i = 0; i < steps; i++) {
-    let d = deFull(ro + rd * t);
-    if (d < SURF_DIST) { hit = true; break; }
-    if (t > MAX_DIST)  { break; }
-    t += max(d * STEP_OMEGA, MIN_STEP);
+  // Thin lens.
+  if (u.aperture > 0.0 && accumulating) {
+    let focal = ro + rd * (u.focusDist / dot(rd, u.camFwd));
+    let lens  = concentric(rand2()) * u.aperture;
+    ro = ro + u.camRight * lens.x + u.camUp * lens.y;
+    rd = normalize(focal - ro);
   }
 
-  if (!hit) {
-    let glow = exp(-length(screen) * 2.0) * 0.08;
-    return vec4f(BG + vec3f(0.3, 0.1, 0.6) * glow, 1.0);
+  let h    = march(ro, rd, pixelAngle);
+  let glow = vec3f(0.35, 0.45, 0.85) * u.glow * pow(h.steps / u.marchSteps, 2.0);
+
+  if (!h.hit) { return background(rd) + glow; }
+
+  let p   = ro + rd * h.t;
+  let eps = max(h.t * pixelAngle * u.detail, 1e-6);
+  let n   = calcNormal(p, eps);
+  let v   = -rd;
+  let po  = p + n * eps * 2.0;
+
+  let albedo = palette(log(deTrap(p) + 1e-4) * u.colorScale + u.paletteOffset);
+
+  // Key light: an area light, sampled once per frame -> soft shadows converge.
+  let l       = coneSample(normalize(u.lightDir), select(0.0, u.lightSize, accumulating));
+  let ndl     = max(dot(n, l), 0.0);
+  var vis     = 0.0;
+  if (ndl > 0.0) { vis = select(1.0, 0.0, occluded(po, l, eps, 2.0 * u.boundR)); }
+  let sun     = vec3f(1.0, 0.92, 0.80) * u.lightPower;
+
+  // Sky light: one cosine-weighted occlusion ray per frame (ray-traced AO).
+  var ambientVis: f32;
+  var skyDir = n;
+  if (accumulating) {
+    skyDir     = cosineHemisphere(n);
+    ambientVis = select(1.0, 0.0, occluded(po, skyDir, eps, 0.6 * u.boundR));
+  } else {
+    ambientVis = fastAO(p, n, eps);
   }
+  ambientVis = mix(1.0, ambientVis, u.aoStrength);
 
-  let p     = ro + rd * t;
-  let n     = calcNormal(p);
-  let orbit = calcOrbit(p);
+  var col = albedo * sun * ndl * vis
+          + albedo * skyColor(skyDir) * u.ambient * ambientVis
+          + sun * ggxSpec(n, v, l, u.roughness) * ndl * vis * u.specular;
 
-  // Base color from orbit traps.
-  var col = orbitColor(orbit);
+  // Atmosphere: distance fog toward the background, then the step-count glow.
+  col  = mix(background(rd), col, exp(-h.t * u.fog));
+  col += glow;
+  return col;
+}
 
-  // Primary light.
-  let ldir   = normalize(u.lightDir);
-  let ndotl  = max(dot(n, ldir), 0.0);
-  let toon   = floor(ndotl * 4.0) / 4.0;
-  let shadow = softShadow(p + n * 0.001, ldir);
-
-  // Fill light — opposite hemisphere, no shadow, attenuated.
-  let fill_dir  = normalize(vec3f(-u.lightDir.x, abs(u.lightDir.y) * 0.4, -u.lightDir.z));
-  let fill_ndotl = max(dot(n, fill_dir), 0.0);
-
-  // AO.
-  let ao = calcAO(p, n);
-
-  // Diffuse.
-  let diffuse = toon * shadow * (1.0 - u.ambientStrength)
-              + fill_ndotl * u.fillStrength
-              + u.ambientStrength;
-  col *= diffuse;
-  col *= 0.1 + 0.9 * ao;
-
-  // GGX specular on key light.
-  let spec = ggx(n, -rd, ldir, u.roughness) * shadow * ao;
-  col += vec3f(0.8, 0.9, 1.0) * spec * 0.3;
-
-  // Rim.
-  let rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
-  col += palette(orbit.smooth_t + u.paletteOffset + 0.5) * rim * 0.3 * ao;
-
-  // Emissive from iteration depth.
-  col += orbitColor(orbit) * (1.0 - orbit.smooth_t) * 0.12;
-
-  // Fog.
-  col = mix(BG, col, exp(-t * 0.08));
-
-  // Tone map + gamma.
-  col = aces(col * 1.3);
-  col = pow(col, vec3f(1.0 / 2.2));
-
-  return vec4f(col, 1.0);
+@fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+  let px = frag.xy;
+  rngState = pcg(u32(px.x) + pcg(u32(px.y) + pcg(u32(u.frame))));
+  let sample = shade(px);
+  if (u.frame < 0.5) { return vec4f(sample, 1.0); }
+  let prev = textureLoad(prevAccum, vec2i(px), 0).rgb;
+  return vec4f(prev + (sample - prev) / (u.frame + 1.0), 1.0);
 }
