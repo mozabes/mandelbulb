@@ -1,9 +1,11 @@
-import type { MandelbulbRenderer } from './renderer.js';
+import type { MandelbulbRenderer, View } from './renderer.js';
 import type { MandelbulbParams } from './params.js';
 import { exportVideo, RENDER_PRESETS } from './exportVideo.js';
-import { RENDER_PARAMS } from './params.js';
+import { paramsRef } from './ui/index.js';
 
-export function createRenderPanel(renderer: MandelbulbRenderer) {
+type ResolveView = (pos: readonly [number, number, number], target: readonly [number, number, number], p: MandelbulbParams) => View;
+
+export function createRenderPanel(renderer: MandelbulbRenderer, resolveView: ResolveView) {
   let visible = false;
   let rendering = false;
 
@@ -38,6 +40,9 @@ export function createRenderPanel(renderer: MandelbulbRenderer) {
       <option value="30" selected>30</option>
       <option value="60">60</option>
     </select><br><br>
+
+    <label>Samples per frame</label><br>
+    <input id="spp" type="number" min="1" max="4096" value="128" style="${inputStyle}"><br><br>
 
     <label>Orbit turns</label><br>
     <input id="turns" type="number" min="0" max="10" step="0.5" value="1" style="${inputStyle}"><br><br>
@@ -79,12 +84,15 @@ export function createRenderPanel(renderer: MandelbulbRenderer) {
     const dur     = Number((panel.querySelector('#dur')   as HTMLInputElement).value);
     const fps     = Number((panel.querySelector('#fps')   as HTMLSelectElement).value);
     const turns   = Number((panel.querySelector('#turns') as HTMLInputElement).value);
+    const spp     = Number((panel.querySelector('#spp')   as HTMLInputElement).value);
     const { width, height } = RENDER_PRESETS[res];
 
     try {
       await exportVideo(renderer, {
         width, height, fps, duration: dur,
-        params:      { ...RENDER_PARAMS },
+        params:      { ...paramsRef.current },
+        samples:     spp,
+        resolveView,
         orbitRadius: 2.5,
         orbitHeight: 0.3,
         orbitTurns:  turns,

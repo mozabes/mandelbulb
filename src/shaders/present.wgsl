@@ -1,6 +1,8 @@
-// Tone-maps the linear HDR accumulation buffer to the display.
+// Tone-maps the linear HDR accumulation buffer to the display. The buffer may be
+// smaller than the screen (dynamic resolution while the camera moves), so it is
+// upscaled with a manual bilinear filter (rgba32float isn't filterable in core WebGPU).
 
-struct Present { exposure: f32, _p0: f32, _p1: f32, _p2: f32 };
+struct Present { exposure: f32, screenW: f32, screenH: f32, _p0: f32 };
 
 @group(0) @binding(0) var<uniform> pu: Present;
 @group(0) @binding(1) var accum: texture_2d<f32>;
@@ -11,7 +13,22 @@ struct Present { exposure: f32, _p0: f32, _p1: f32, _p2: f32 };
   return vec4f(x, y, 0.0, 1.0);
 }
 
-// ACES fitted (Hill), applied in linear space.
+fn fetch(c: vec2i, dims: vec2i) -> vec3f {
+  return textureLoad(accum, clamp(c, vec2i(0), dims - 1), 0).rgb;
+}
+
+fn bilinear(frag: vec2f) -> vec3f {
+  let dims = vec2i(textureDimensions(accum));
+  let p    = frag * vec2f(dims) / vec2f(pu.screenW, pu.screenH) - 0.5;
+  let i    = vec2i(floor(p));
+  let f    = fract(p);
+  let a = mix(fetch(i,                dims), fetch(i + vec2i(1, 0), dims), f.x);
+  let b = mix(fetch(i + vec2i(0, 1),  dims), fetch(i + vec2i(1, 1), dims), f.x);
+  return mix(a, b, f.y);
+}
+
+// ACES fitted (Hill), applied in linear space. Kept instead of ygg-engine's TONEMAP
+// (Narkowicz fit + gamma 2.2) because it holds saturated highlights better.
 fn aces(c: vec3f) -> vec3f {
   let m1 = mat3x3f(0.59719, 0.07600, 0.02840,
                    0.35458, 0.90834, 0.13383,
@@ -30,7 +47,7 @@ fn toSrgb(c: vec3f) -> vec3f {
 }
 
 @fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
-  let hdr = textureLoad(accum, vec2i(frag.xy), 0).rgb * pu.exposure;
+  let hdr = bilinear(frag.xy) * pu.exposure;
   // Tiny dither hides banding in the dark background.
   let n = fract(sin(dot(frag.xy, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5;
   return vec4f(toSrgb(aces(hdr)) + n / 255.0, 1.0);

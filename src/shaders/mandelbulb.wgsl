@@ -17,7 +17,7 @@ struct Uniforms {
   marchSteps:     f32,    boundR:     f32,   palette:     f32,  paletteOffset: f32,
   colorScale:     f32,    lightPower: f32,   ambient:     f32,  aoStrength: f32,
   specular:       f32,    roughness:  f32,   fog:         f32,  glow:      f32,
-  stepFactor:     f32,    _p0:        f32,   _p1:         f32,  _p2:       f32,
+  stepFactor:     f32,    camLight:   f32,   camDist:     f32,  _p2:       f32,  // camDist = DE at the camera
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -201,9 +201,9 @@ fn cosPalette(t: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
 fn palette(t: f32) -> vec3f {
   let p = i32(u.palette);
   switch p {
-    case 1:  { return cosPalette(t, vec3f(0.5),               vec3f(0.5),               vec3f(1.0),           vec3f(0.00, 0.33, 0.67)); } // Spectrum
+    case 1:  { return cosPalette(t, vec3f(0.55),              vec3f(0.30),              vec3f(1.0),           vec3f(0.00, 0.33, 0.67)); } // Spectrum
     case 2:  { return cosPalette(t, vec3f(0.55, 0.62, 0.70),  vec3f(0.35, 0.30, 0.28),  vec3f(1.0),           vec3f(0.55, 0.60, 0.65)); } // Ice
-    case 3:  { return cosPalette(t, vec3f(0.50, 0.28, 0.16),  vec3f(0.50, 0.30, 0.18),  vec3f(1.0, 1.0, 0.5), vec3f(0.00, 0.12, 0.22)); } // Ember
+    case 3:  { return cosPalette(t, vec3f(0.52, 0.34, 0.24),  vec3f(0.36, 0.24, 0.16),  vec3f(1.0, 1.0, 0.5), vec3f(0.00, 0.12, 0.22)); } // Ember
     case 4:  { return cosPalette(t, vec3f(0.38, 0.50, 0.44),  vec3f(0.30, 0.32, 0.26),  vec3f(1.0),           vec3f(0.30, 0.20, 0.10)); } // Verdigris
     case 5:  { return cosPalette(t, vec3f(0.62),              vec3f(0.30),              vec3f(1.0),           vec3f(0.0));              } // Bone
     default: { return cosPalette(t, vec3f(0.55, 0.42, 0.30),  vec3f(0.40, 0.30, 0.20),  vec3f(1.0),           vec3f(0.00, 0.10, 0.20)); } // Bronze
@@ -294,6 +294,20 @@ fn shade(px: vec2f) -> vec3f {
   var col = albedo * sun * ndl * vis
           + albedo * skyColor(skyDir) * u.ambient * ambientVis
           + sun * ggxSpec(n, v, l, u.roughness) * ndl * vis * u.specular;
+
+  // Camera light: a lamp riding on the camera, so crevices you fly into aren't black.
+  // Its reach scales with how close the camera is to the surface, so it behaves the
+  // same at every zoom level. Unshadowed: from the eye, its shadows are hidden anyway.
+  if (u.camLight > 0.0) {
+    let toCam = u.camPos - p;
+    let dc    = length(toCam);
+    let lc    = toCam / dc;
+    let reach = max(u.camDist, 1e-6) * 6.0;
+    let fall  = 1.0 / (1.0 + (dc / reach) * (dc / reach));
+    let lamp  = vec3f(1.0, 0.96, 0.9) * u.camLight * fall;
+    let ndc   = max(dot(n, lc), 0.0);
+    col += lamp * (albedo * ndc + ggxSpec(n, v, lc, u.roughness) * ndc * u.specular);
+  }
 
   // Atmosphere: distance fog toward the background, then the step-count glow.
   col  = mix(background(rd), col, exp(-h.t * u.fog));

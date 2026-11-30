@@ -31,6 +31,7 @@ export interface MandelbulbParams {
   aoStrength:     number;
   specular:       number;
   roughness:      number;
+  camLight:       number;  // lamp on the camera; reach scales with distance to surface
 
   // Colour
   palette:       number;   // index into PALETTES
@@ -56,10 +57,10 @@ export const DEFAULT_PARAMS: MandelbulbParams = {
 
   fov: 40, aperture: 0, focusDist: 0,
 
-  lightAzimuth: 40, lightElevation: 45, lightSize: 4, lightPower: 2.6,
-  ambient: 0.9, aoStrength: 1, specular: 0.8, roughness: 0.35,
+  lightAzimuth: 130, lightElevation: 40, lightSize: 4, lightPower: 3.4,
+  ambient: 0.4, aoStrength: 1, specular: 0.8, roughness: 0.35, camLight: 0.6,
 
-  palette: 0, paletteOffset: 0, colorScale: 1.2,
+  palette: 0, paletteOffset: 0, colorScale: 2.2,
 
   fog: 0.02, glow: 0.25,
 
@@ -72,7 +73,7 @@ export const PRESETS: Record<string, Partial<MandelbulbParams>> = {
   'Julia bulb':    { julia: true, juliaX: -0.2, juliaY: 0.6, juliaZ: 0.4, palette: 2, colorScale: 1.6 },
   'Power 3 bulb':  { power: 3, palette: 4, colorScale: 1.6 },
   'Mandelbox':     { formula: 'mandelbox', boxScale: -1.8, maxIter: 18, palette: 5, colorScale: 0.8, fog: 0.04 },
-  'Mandelbox +2':  { formula: 'mandelbox', boxScale: 2.0, maxIter: 18, palette: 3, colorScale: 0.6, fog: 0.05 },
+  'Mandelbox +2':  { formula: 'mandelbox', boxScale: 2.0, maxIter: 18, palette: 0, colorScale: 0.5, fog: 0.015 },
 };
 
 /** Radius of a sphere that contains the whole fractal (rays outside it are skipped). */
@@ -82,5 +83,7 @@ export function boundRadius(p: MandelbulbParams): number {
   }
   const s = Math.abs(p.boxScale);
   if (s <= 1.0001) return 12;
-  return Math.min(12, p.boxFold * 2 * (s + 1) / (s - 1) * Math.sqrt(3) * 0.6 + 0.5);
+  // Positive scales fill a cube of half-side 2·fold·(s+1)/(s-1); negative ones stay well inside it.
+  const halfSide = p.boxFold * 2 * (s + 1) / (s - 1);
+  return Math.min(16, (p.boxScale > 0 ? halfSide * Math.sqrt(3) : halfSide * 0.6 * Math.sqrt(3) + 0.5) + 0.1);
 }

@@ -1,4 +1,4 @@
-import type { MandelbulbRenderer } from './renderer.js';
+import type { MandelbulbRenderer, View } from './renderer.js';
 import type { MandelbulbParams } from './params.js';
 
 export interface RenderConfig {
@@ -7,6 +7,8 @@ export interface RenderConfig {
   fps:         number;
   duration:    number;   // seconds
   params:      MandelbulbParams;
+  samples:     number;   // accumulated samples per frame
+  resolveView: (pos: readonly [number, number, number], target: readonly [number, number, number], p: MandelbulbParams) => View;
   // Camera orbits around the fractal during export.
   orbitRadius: number;
   orbitHeight: number;
@@ -42,7 +44,7 @@ export async function exportVideo(
   renderer: MandelbulbRenderer,
   config:   RenderConfig,
 ): Promise<void> {
-  const { width, height, fps, duration, params, orbitRadius, orbitHeight, orbitTurns } = config;
+  const { width, height, fps, duration, params, samples, resolveView, orbitRadius, orbitHeight, orbitTurns } = config;
   const totalFrames = Math.round(duration * fps);
 
   // Hidden canvas just for MediaRecorder — actual pixels come from captureFrame.
@@ -73,7 +75,6 @@ export async function exportVideo(
   const target: readonly [number, number, number] = [0, 0, 0];
 
   for (let i = 0; i < totalFrames; i++) {
-    const elapsed = i / fps;
     const angle   = (i / totalFrames) * Math.PI * 2 * orbitTurns;
     const camPos: readonly [number, number, number] = [
       Math.sin(angle) * orbitRadius,
@@ -81,7 +82,7 @@ export async function exportVideo(
       Math.cos(angle) * orbitRadius,
     ];
 
-    const pixels = await renderer.captureFrame(width, height, elapsed, camPos, target, params);
+    const pixels = await renderer.captureFrame(width, height, resolveView(camPos, target, params), params, samples);
 
     // Draw pixels onto the recorder canvas.
     const imgData = new ImageData(new Uint8ClampedArray(pixels), width, height);

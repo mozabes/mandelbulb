@@ -7,7 +7,7 @@
  *   node scripts/headless-render.mjs [options]
  *
  * Options (env vars or defaults):
- *   WIDTH=1280  HEIGHT=720  FPS=24  DURATION=5  TURNS=1  OUT=mandelbulb.webm
+ *   WIDTH=1280  HEIGHT=720  FPS=24  DURATION=5  TURNS=1  SPP=128  OUT=mandelbulb.webm
  */
 
 import puppeteer from 'puppeteer-core';
@@ -23,14 +23,7 @@ const URL      = process.env.URL ?? 'http://localhost:5181/';
 
 const TOTAL = Math.round(DURATION * FPS);
 
-const RENDER_PARAMS = {
-  power: 8, maxIter: 256, bailout: 4.0,
-  paletteOffset: 0.0, colorScale: 1.0,
-  marchSteps: 512, aoSamples: 32, aoRadius: 0.4, shadowSoftness: 16.0,
-  lightDirX: 0.6, lightDirY: 0.8, lightDirZ: 0.4,
-  ambientStrength: 0.1,
-  roughness: 0.5, fillStrength: 0.25,
-};
+const SPP      = Number(process.env.SPP      ?? 128);   // accumulated samples per frame
 
 console.log(`Rendering ${WIDTH}×${HEIGHT} @ ${FPS}fps — ${TOTAL} frames → ${OUT}`);
 
@@ -44,8 +37,7 @@ const browser = await puppeteer.launch({
     '--disable-setuid-sandbox',
     '--enable-unsafe-webgpu',
     '--enable-features=Vulkan',
-    '--use-vulkan=swiftshader',
-    '--disable-vulkan-surface',
+    '--use-angle=vulkan',   // real GPU; without it headless Chromium falls back to SwiftShader
     '--ignore-gpu-blocklist',
     `--window-size=${WIDTH},${HEIGHT}`,
   ],
@@ -96,11 +88,10 @@ ff.on('error', e => { console.error('ffmpeg error:', e); process.exit(1); });
 
 // ─── Render loop ───────────────────────────────────────────
 
-const ORBIT_RADIUS = 2.5;
+const ORBIT_RADIUS = 3.3;
 const ORBIT_HEIGHT = 0.3;
 
 for (let i = 0; i < TOTAL; i++) {
-  const elapsed = i / FPS;
   const angle   = (i / TOTAL) * Math.PI * 2 * TURNS;
   const camPos  = [
     Math.sin(angle) * ORBIT_RADIUS,
@@ -111,14 +102,15 @@ for (let i = 0; i < TOTAL; i++) {
   // Call captureFrame in the browser and return pixel data as a plain array.
   // Each frame transfers WIDTH×HEIGHT×4 bytes over CDP — acceptable for 720p.
   const pixels = await page.evaluate(
-    async (w, h, t, pos, params) => {
-      const data = await window.__ygg.captureFrame(w, h, t, pos, [0, 0, 0], params);
+    async (w, h, pos, spp) => {
+      // Params default to the app's DEFAULT_PARAMS.
+      const data = await window.__ygg.captureFrame(w, h, pos, [0, 0, 0], undefined, spp);
       // Verify we got real data (not all-zero, which indicates WebGPU failure).
       const sum = data.reduce((acc, v) => acc + v, 0);
       if (sum === 0) throw new Error('captureFrame returned all-zero pixels — WebGPU render failed');
       return Array.from(data);
     },
-    WIDTH, HEIGHT, elapsed, camPos, RENDER_PARAMS,
+    WIDTH, HEIGHT, camPos, SPP,
   );
 
   ff.stdin.write(Buffer.from(pixels));
