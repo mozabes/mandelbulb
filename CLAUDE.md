@@ -39,7 +39,8 @@ Headless Chromium needs `--enable-unsafe-webgpu --enable-features=Vulkan --use-a
 to get the real GPU; without `--use-angle=vulkan` it silently falls back to SwiftShader.
 
 Depends on sibling projects by path: `file:../ygg-engine`, `file:../ygg-animation`,
-`file:../ygg-ui`. Served statically at `games.mikeobrien.io/mandelbulb/` via
+`file:../ygg-ui`. (`ygg-animation` is listed but not imported: it's a vector-animation format,
+not a parameter-keyframe system. A camera fly-by system would live here.) Served statically at `games.mikeobrien.io/mandelbulb/` via
 `ygg-platform/scripts/build-static.sh`.
 
 Same conventions as the ygg graphics packages (all rendering raymarched, names kept 1:1 with
