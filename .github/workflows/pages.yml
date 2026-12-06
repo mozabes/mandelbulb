@@ -1,0 +1,65 @@
+name: mandelbulb (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mandelbulb
+      - uses: actions/checkout@v4
+        with:
+          repository: mozabes/ygg-engine
+          path: ygg-engine
+      - uses: actions/checkout@v4
+        with:
+          repository: mozabes/ygg-ui
+          path: ygg-ui
+      - uses: actions/checkout@v4
+        with:
+          repository: mozabes/ygg-animation
+          path: ygg-animation
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build ygg-engine
+        working-directory: ygg-engine
+        run: npm ci && npm run build
+      - name: Build ygg-ui
+        working-directory: ygg-ui
+        run: yarn install --immutable && yarn build
+      - name: Build ygg-animation
+        working-directory: ygg-animation
+        run: npm ci && npm run build
+      - name: Build app
+        working-directory: mandelbulb
+        run: npm ci && npx vite build --base /mandelbulb/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: mandelbulb/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
