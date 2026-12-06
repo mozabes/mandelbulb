@@ -48,7 +48,7 @@ jobs:
         run: npm ci && npm run build
       - name: Build app
         working-directory: mandelbulb
-        run: npm ci && npx vite build --base /mandelbulb/
+        run: npm install --no-audit --no-fund && npx vite build --base /mandelbulb/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
