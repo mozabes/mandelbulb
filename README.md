@@ -5,7 +5,7 @@ Mandelbulb 3D look. Hold the camera still and the image refines progressively (a
 depth of field, soft shadows, ray-traced ambient occlusion); move and it drops to a fast
 preview. Formulas: Mandelbulb (power n) and Mandelbox, each with a Julia mode.
 
-Lives at `~/Yggdrasil/Projects/mandelbulb`, private repo [mozabes/mandelbulb](https://github.com/mozabes/mandelbulb). Status: paused.
+Lives at `~/Yggdrasil/Projects/mandelbulb`, public repo [mozabes/mandelbulb](https://github.com/mozabes/mandelbulb). Status: paused.
 Chrome/Edge only (WebGPU).
 
 ## Running
@@ -17,7 +17,7 @@ with `npm run build`), `ygg-ui` and `ygg-animation`.
 npm install
 npm run dev        # http://localhost:5181
 npm run typecheck
-npm run build      # dist/, served statically at games.mikeobrien.io/mandelbulb/ (parked)
+npm run build      # dist/, static; deployed to https://mozabes.github.io/mandelbulb/
 ```
 
 ## Controls
