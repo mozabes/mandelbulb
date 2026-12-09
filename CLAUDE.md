@@ -3,7 +3,10 @@
 Parameter-driven fractal SDF explorer and video renderer. A project, not a game: it lived in
 `ygg-games/` until 2026-11-29 and was moved out to stand on its own.
 
-Aims for the Mandelbulber / Mandelbulb 3D look (see mandelbulb.com) in real time.
+Aims for the Mandelbulber / Mandelbulb 3D look (see mandelbulb.com) in real time. Shown as
+**ygg-bulb** on the portfolio and docs; the repo keeps the mandelbulb name.
+
+`docs/` is a placeholder docs page (second Vite input, served at `/docs/`, React + ygg-ui).
 
 How it renders:
 - `shaders/mandelbulb.wgsl` traces **one jittered sample per pixel per frame** and folds it into a
