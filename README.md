@@ -63,7 +63,7 @@ gitignored.
   speed. Must match the WGSL.
 - `src/params.ts`: parameters and defaults; `boundRadius()` must contain the whole fractal.
 - `src/camera.ts`, `src/flightCamera.ts`: orbit and flight cameras.
-- `src/ui/`: the React parameter panel (ygg-ui). `src/renderPanel.ts`, `src/exportVideo.ts`:
+- `src/ui/`: the React parameter panel (ygg-ui). `src/exportVideo.ts`:
   in-browser export.
 - `scripts/headless-render.mjs`: headless export.
 

@@ -3,10 +3,11 @@ import type { Camera } from './camera.js';
 import { cameraBasis, createOrbitCamera } from './camera.js';
 import { createFlightCamera } from './flightCamera.js';
 import { createMandelbulbRenderer, type View } from './renderer.js';
-import { createRenderPanel } from './renderPanel.js';
+import { exportVideo, RENDER_PRESETS } from './exportVideo.js';
 import { DEFAULT_PARAMS, boundRadius, type MandelbulbParams } from './params.js';
 import { distanceEstimate, marchRay } from './de.js';
 import { mountUI, paramsRef, setStatus } from './ui/index.js';
+import type { RunExport } from './ui/ExportPanel.js';
 
 type V3 = readonly [number, number, number];
 
@@ -46,14 +47,24 @@ function pick(cam: Camera, x: number, y: number, p: MandelbulbParams): V3 | null
   return t === null ? null : [pos[0] + rd[0] * t, pos[1] + rd[1] * t, pos[2] + rd[2] * t];
 }
 
-const renderPanel = headless ? null : createRenderPanel(renderer, resolveView);
+const runExport: RunExport = async ({ resolution, duration, fps, samples, turns }, onFrame) => {
+  await exportVideo(renderer, {
+    ...RENDER_PRESETS[resolution], fps, duration, samples,
+    params:      { ...paramsRef.current },
+    resolveView,
+    orbitRadius: 2.5,
+    orbitHeight: 0.3,
+    orbitTurns:  turns,
+    onProgress:  (_ratio, frame, total) => onFrame(frame, total),
+  });
+};
 
 const orbit  = createOrbitCamera();
 const flight = createFlightCamera();
 let mode: 'orbit' | 'flight' = 'orbit';
 const keys = new Set<string>();
 
-if (!headless) mountUI(DEFAULT_PARAMS);
+if (!headless) mountUI(DEFAULT_PARAMS, runExport);
 
 /**
  * Apply an orbit move, undoing it if it would put the camera inside (or touching) the
@@ -100,8 +111,8 @@ canvas.addEventListener('dblclick', e => {
 });
 
 window.addEventListener('keydown', e => {
-  const tag = (e.target as HTMLElement)?.tagName;
-  if (tag === 'INPUT' || tag === 'SELECT') return;
+  // Not while typing a number or picking from a list; a slider that was just moved is fine.
+  if ((e.target as HTMLElement).matches?.('input:not([type=range], [type=checkbox]), select')) return;
   keys.add(e.key.toLowerCase());
   if (e.key === 'f' || e.key === 'F') {
     if (mode === 'orbit') {
@@ -117,7 +128,6 @@ window.addEventListener('keydown', e => {
       document.exitPointerLock();
     }
   }
-  if (e.key === 'x' || e.key === 'X') renderPanel?.toggle();
 });
 window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 window.addEventListener('blur', () => keys.clear());

@@ -1,0 +1,39 @@
+/* mandelbulb's look: near-black violet, the same family as ygg-drop. The only place colours and
+   fonts are chosen; the panels read ygg-ui tokens. Loaded after ygg-ui's styles. */
+:root {
+  color-scheme: dark;
+
+  --ygg-color-primary-50: var(--ygg-color-violet-50);
+  --ygg-color-primary-100: var(--ygg-color-violet-100);
+  --ygg-color-primary-200: var(--ygg-color-violet-200);
+  --ygg-color-primary-300: var(--ygg-color-violet-300);
+  --ygg-color-primary-400: var(--ygg-color-violet-400);
+  --ygg-color-primary-500: var(--ygg-color-violet-500);
+  --ygg-color-primary-600: var(--ygg-color-violet-600);
+  --ygg-color-primary-700: var(--ygg-color-violet-700);
+  --ygg-color-primary-800: var(--ygg-color-violet-800);
+  --ygg-color-primary-900: var(--ygg-color-violet-900);
+  --ygg-color-primary-950: var(--ygg-color-violet-950);
+
+  --ygg-body-background-color: #05030f;
+  --ygg-body-color: #d9d4ee;
+  --ygg-surface-base-color: #0e0b1a;
+  --ygg-surface-raised-color: #161227;
+  --ygg-surface-raised-color-hover: #2a2342;
+  --ygg-surface-overlay-color: #120e22;
+  --ygg-surface-border-soft-color: #1f1a33;
+  /* See-through, so the fractal shows behind the panels. */
+  --ygg-panel-background-color: rgb(8 5 20 / 0.86);
+  --ygg-panel-border-color: #2a2342;
+  --ygg-text-strong: #f3f0ff;
+  --ygg-text-muted: #a09ac8;
+  --ygg-text-faint: #8078a8;
+
+  --ygg-input-background-color: #161227;
+  --ygg-input-background-color-hover: #1a1530;
+  --ygg-input-background-color-focus: #1a1530;
+  --ygg-input-border-color: #2a2342;
+  --ygg-input-border-color-hover: #3a3159;
+  --ygg-input-border-color-focus: var(--ygg-color-violet-400);
+  --ygg-input-color: var(--ygg-body-color);
+}

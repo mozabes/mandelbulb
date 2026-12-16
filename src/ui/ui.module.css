@@ -1,0 +1,33 @@
+/* Where the panels sit over the canvas. Everything inside them is ygg-ui. */
+.panel {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 19rem;
+  max-width: 85vw;
+  overflow-y: auto;
+  background: var(--ygg-panel-background-color);
+  border-inline-end: 1px solid var(--ygg-panel-border-color);
+  backdrop-filter: blur(12px);
+}
+
+.export {
+  position: fixed;
+  inset-block-start: var(--ygg-spacing-large);
+  inset-inline-end: var(--ygg-spacing-large);
+  z-index: 1;
+  width: 21rem;
+  max-width: calc(100vw - 2 * var(--ygg-spacing-large));
+  max-height: calc(100vh - 2 * var(--ygg-spacing-large));
+  overflow-y: auto;
+  backdrop-filter: blur(8px);
+}
+
+.status {
+  position: fixed;
+  inset-block-end: var(--ygg-spacing-small);
+  inset-inline-end: var(--ygg-spacing-small);
+  pointer-events: none;
+}
