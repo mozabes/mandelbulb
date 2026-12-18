@@ -43,8 +43,8 @@ to get the real GPU; without `--use-angle=vulkan` it silently falls back to Swif
 
 Depends on sibling projects by path: `file:../ygg-engine`, `file:../ygg-animation`,
 `file:../ygg-ui`. (`ygg-animation` is listed but not imported: it's a vector-animation format,
-not a parameter-keyframe system. A camera fly-by system would live here.) Served statically at `games.mikeobrien.io/mandelbulb/` via
-`ygg-platform/scripts/build-static.sh`.
+not a parameter-keyframe system. A camera fly-by system would live here.) Live at `ygg-bulb.mikeobrien.io`
+(GitHub Pages, `.github/workflows/pages.yml`).
 
 Same conventions as the ygg graphics packages (all rendering raymarched, names kept 1:1 with
 the planned Rust port): see `../ygg-games/CLAUDE.md`.

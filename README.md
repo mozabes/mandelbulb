@@ -17,7 +17,7 @@ with `npm run build`), `ygg-ui` and `ygg-animation`.
 npm install
 npm run dev        # http://localhost:5181
 npm run typecheck
-npm run build      # dist/, static; deployed to https://mozabes.github.io/mandelbulb/
+npm run build      # dist/, static; deployed to https://ygg-bulb.mikeobrien.io/
 ```
 
 ## Controls
