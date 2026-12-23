@@ -5,12 +5,11 @@ Mandelbulb 3D look. Hold the camera still and the image refines progressively (a
 depth of field, soft shadows, ray-traced ambient occlusion); move and it drops to a fast
 preview. Formulas: Mandelbulb (power n) and Mandelbox, each with a Julia mode.
 
-Lives at `~/Yggdrasil/Projects/mandelbulb`, public repo [mozabes/mandelbulb](https://github.com/mozabes/mandelbulb). Status: paused.
-Chrome/Edge only (WebGPU).
+Status: paused. Chrome/Edge only (WebGPU).
 
 ## Running
 
-Needs the sibling repos beside it in `~/Yggdrasil/Projects/`: `ygg-engine` (build it first
+Needs the sibling repos beside it: `ygg-engine` (build it first
 with `npm run build`), `ygg-ui` and `ygg-animation`.
 
 ```bash
